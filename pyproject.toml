@@ -1,0 +1,20 @@
+[project]
+name = "realtime-ab-platform"
+version = "0.1.0"
+description = "Streaming A/B-testing platform: Kafka → Spark Structured Streaming → Postgres, with CUPED, mSPRT, and SRM detection exposed through a FastAPI service."
+requires-python = ">=3.10"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Rexhep Rexhepi" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]

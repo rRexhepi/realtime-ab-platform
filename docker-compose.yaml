@@ -1,0 +1,133 @@
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.9
+    container_name: ab-redpanda
+    command:
+      - redpanda
+      - start
+      - --smp
+      - "1"
+      - --overprovisioned
+      - --kafka-addr
+      - "PLAINTEXT://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092"
+      - --advertise-kafka-addr
+      - "PLAINTEXT://redpanda:9092,EXTERNAL://localhost:19092"
+      - --check=false
+    ports:
+      - "19092:19092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster info -X brokers=localhost:9092 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ab-postgres
+    environment:
+      POSTGRES_DB: ab
+      POSTGRES_USER: ab
+      POSTGRES_PASSWORD: ab
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ab_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ab -d ab"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: ab-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ab
+      POSTGRES_USER: ab
+      POSTGRES_PASSWORD: ab
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)\" || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  spark:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: ab-spark
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ab
+      POSTGRES_USER: ab
+      POSTGRES_PASSWORD: ab
+    volumes:
+      - ab_checkpoints:/opt/checkpoints
+
+  generator:
+    build:
+      context: .
+      dockerfile: Dockerfile.generator
+    container_name: ab-generator
+    depends_on:
+      api:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    environment:
+      API_URL: http://api:8000
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+    command:
+      - python
+      - -m
+      - src.generator.events
+      - --n-users
+      - "20000"
+      - --rate
+      - "200"
+    profiles: ["load"]
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: ab-prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: ab-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/dashboards/dashboard.yml:/etc/grafana/provisioning/dashboards/dashboard.yml:ro
+      - ./grafana/dashboards/ab-testing.json:/var/lib/grafana/dashboards/ab-testing.json:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  ab_pgdata:
+  ab_checkpoints:
