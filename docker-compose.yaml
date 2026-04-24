@@ -78,8 +78,9 @@ services:
       POSTGRES_DB: ab
       POSTGRES_USER: ab
       POSTGRES_PASSWORD: ab
-    volumes:
-      - ab_checkpoints:/opt/checkpoints
+      CHECKPOINT_DIR: /tmp/spark-checkpoints
+    # Checkpoint state lives inside the container — if you stop/recreate
+    # spark you'll replay from Kafka earliest. Fine for a demo.
 
   generator:
     build:
@@ -130,4 +131,3 @@ services:
 
 volumes:
   ab_pgdata:
-  ab_checkpoints:

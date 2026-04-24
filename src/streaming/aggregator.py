@@ -1,19 +1,34 @@
 """Spark Structured Streaming aggregator.
 
-Reads two Kafka topics (exposures + conversions), joins them in a
-short stateful window on (experiment_id, user_id), then emits *cumulative*
-aggregates per (experiment_id, variant_id, window_end) into Postgres.
+Reads two Kafka topics (exposures + conversions), unions them, then
+emits cumulative aggregates per (experiment_id, variant_id) into
+Postgres via foreachBatch.
 
-Why cumulative?
-    The API's /results endpoint needs the full-experiment state, not
-    per-window deltas. Writing cumulative sums means the API reads a
-    single row per variant (the latest) without needing to aggregate
-    on read. The trade-off is that the streaming job must carry a
-    running total; we do that via stateful stream-stream join plus a
-    running aggregate.
+## Why union instead of stream-stream join?
 
-Checkpointing to /opt/checkpoints is mandatory — without it, any
-restart rewinds all offsets and double-counts everything.
+Spark's stream-stream join only emits output once the watermark crosses
+each window's end time — which means "nothing shows up until traffic
+keeps arriving." That's fine in production with a constant stream, but
+terrible for a demo where you fire 3k events and then wait.
+
+Using union + a single streaming aggregate with `outputMode("update")`
+emits on every batch. The generator includes the same `pre_covariate`
+in both event types, so the CUPED cross-term sum(x*y) is well-defined:
+
+    exposures contribute (x, y=0) — so x*y = 0, y^2 = 0
+    conversions contribute (x, y=1) — so x*y = x, y^2 = 1
+
+Summed across all rows per variant you recover the usual estimators.
+
+## Cumulative sums via foreachBatch
+
+Each batch contains *window-local* partial sums. foreachBatch reads the
+previous cumulative row per (experiment, variant), adds the delta, and
+upserts. Always one row per (experiment, variant, window_end).
+
+A checkpoint guards against replay — without it, any restart replays
+Kafka from earliest and double-counts. CHECKPOINT_DIR is writable by
+user 185 (see Dockerfile.spark).
 """
 
 from __future__ import annotations
@@ -41,6 +56,7 @@ CONVERSION_SCHEMA = StructType(
         StructField("variant_id", StringType(), nullable=False),
         StructField("event_time", TimestampType(), nullable=False),
         StructField("value", DoubleType(), nullable=False),
+        StructField("pre_covariate", DoubleType(), nullable=True),
     ]
 )
 
@@ -58,47 +74,41 @@ def _read_topic(spark: SparkSession, bootstrap: str, topic: str, schema) -> Data
         raw.selectExpr("CAST(value AS STRING) as json")
         .select(F.from_json("json", schema).alias("e"))
         .select("e.*")
-        .withWatermark("event_time", "10 minutes")
     )
 
 
 def build_stream(spark: SparkSession, bootstrap: str, jdbc_url: str, jdbc_props: dict[str, str]) -> None:
-    exposures = _read_topic(spark, bootstrap, "ab.exposures", EXPOSURE_SCHEMA)
-    conversions = _read_topic(spark, bootstrap, "ab.conversions", CONVERSION_SCHEMA)
-
-    # Left-join conversions onto exposures within a 30-minute window.
-    # A missing conversion = 0; present = value.
-    joined = exposures.alias("e").join(
-        conversions.alias("c"),
-        F.expr(
-            """
-            e.experiment_id = c.experiment_id
-            AND e.user_id = c.user_id
-            AND c.event_time BETWEEN e.event_time AND e.event_time + INTERVAL 30 MINUTES
-            """
-        ),
-        how="leftOuter",
-    ).select(
-        F.col("e.experiment_id").alias("experiment_id"),
-        F.col("e.variant_id").alias("variant_id"),
-        F.col("e.event_time").alias("event_time"),
-        F.coalesce(F.col("e.pre_covariate"), F.lit(0.0)).alias("x"),
-        F.coalesce(F.col("c.value"), F.lit(0.0)).alias("y"),
+    exposures = _read_topic(spark, bootstrap, "ab.exposures", EXPOSURE_SCHEMA).select(
+        "experiment_id",
+        "variant_id",
+        "event_time",
+        F.coalesce(F.col("pre_covariate"), F.lit(0.0)).alias("x"),
+        F.lit(0.0).alias("y"),
+        F.lit(1).alias("is_exposure"),
+        F.lit(0).alias("is_conversion"),
     )
 
-    # Tumbling 10-second windows per (experiment_id, variant_id).
-    # foreachBatch below turns these *window-local* sums into cumulative
-    # sums by adding them to whatever is already in Postgres.
+    conversions = _read_topic(spark, bootstrap, "ab.conversions", CONVERSION_SCHEMA).select(
+        "experiment_id",
+        "variant_id",
+        "event_time",
+        F.coalesce(F.col("pre_covariate"), F.lit(0.0)).alias("x"),
+        F.col("value").alias("y"),
+        F.lit(0).alias("is_exposure"),
+        F.lit(1).alias("is_conversion"),
+    )
+
+    combined = exposures.unionByName(conversions).withWatermark("event_time", "10 minutes")
+
     windowed = (
-        joined.withWatermark("event_time", "10 minutes")
-        .groupBy(
+        combined.groupBy(
             F.window("event_time", "10 seconds").alias("w"),
             "experiment_id",
             "variant_id",
         )
         .agg(
-            F.count("*").alias("d_exposures"),
-            F.sum(F.when(F.col("y") > 0, 1).otherwise(0)).alias("d_conversions"),
+            F.sum("is_exposure").alias("d_exposures"),
+            F.sum("is_conversion").alias("d_conversions"),
             F.sum("y").alias("d_sum_y"),
             F.sum(F.col("y") * F.col("y")).alias("d_sum_y2"),
             F.sum("x").alias("d_sum_x"),
@@ -117,7 +127,6 @@ def build_stream(spark: SparkSession, bootstrap: str, jdbc_url: str, jdbc_props:
             return
         with psycopg.connect(jdbc_url) as conn, conn.cursor() as cur:
             for r in rows:
-                # Find previous cumulative row for this (experiment, variant).
                 cur.execute(
                     """
                     SELECT exposures, conversions, sum_y, sum_y2, sum_x, sum_xy, sum_x2
@@ -127,9 +136,7 @@ def build_stream(spark: SparkSession, bootstrap: str, jdbc_url: str, jdbc_props:
                     """,
                     (r["experiment_id"], r["variant_id"]),
                 )
-                prev = cur.fetchone()
-                prev = prev or (0, 0, 0.0, 0.0, 0.0, 0.0, 0.0)
-
+                prev = cur.fetchone() or (0, 0, 0.0, 0.0, 0.0, 0.0, 0.0)
                 cur.execute(
                     """
                     INSERT INTO variant_stats (
@@ -150,21 +157,21 @@ def build_stream(spark: SparkSession, bootstrap: str, jdbc_url: str, jdbc_props:
                         r["experiment_id"],
                         r["variant_id"],
                         r["window_end"],
-                        int(prev[0] + r["d_exposures"]),
-                        int(prev[1] + r["d_conversions"]),
-                        float(prev[2] + r["d_sum_y"]),
-                        float(prev[3] + r["d_sum_y2"]),
-                        float(prev[4] + r["d_sum_x"]),
-                        float(prev[5] + r["d_sum_xy"]),
-                        float(prev[6] + r["d_sum_x2"]),
+                        int(prev[0] + (r["d_exposures"] or 0)),
+                        int(prev[1] + (r["d_conversions"] or 0)),
+                        float(prev[2] + (r["d_sum_y"] or 0.0)),
+                        float(prev[3] + (r["d_sum_y2"] or 0.0)),
+                        float(prev[4] + (r["d_sum_x"] or 0.0)),
+                        float(prev[5] + (r["d_sum_xy"] or 0.0)),
+                        float(prev[6] + (r["d_sum_x2"] or 0.0)),
                     ),
                 )
             conn.commit()
 
     query = (
-        windowed.writeStream.outputMode("append")
+        windowed.writeStream.outputMode("update")
         .foreachBatch(upsert_cumulative)
-        .option("checkpointLocation", "/opt/checkpoints/aggregator")
+        .option("checkpointLocation", os.environ.get("CHECKPOINT_DIR", "/tmp/spark-checkpoints"))
         .trigger(processingTime="5 seconds")
         .start()
     )

@@ -1,17 +1,31 @@
-FROM bitnami/spark:3.5.3
+FROM apache/spark:3.5.3
 
 USER root
-RUN install_packages python3-pip
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --break-system-packages \
-        psycopg[binary]==3.2.3 numpy==2.1.3 scipy==1.14.1
+# apache/spark:3.5.3 ships Python 3.8; stick to versions compatible with it.
+# numpy/scipy aren't needed inside the Spark container — the stats engine
+# runs in the API container, not here.
+RUN pip install --no-cache-dir --timeout 180 --retries 5 \
+        "psycopg[binary]==3.2.3"
 
 WORKDIR /app
 COPY src/ /app/src/
 ENV PYTHONPATH=/app
 
-USER 1001
+# Give user 185 a writable home for Ivy + Spark caches (spark-submit
+# --packages writes resolved artefacts under ~/.ivy2 which doesn't exist
+# in the base image).
+RUN mkdir -p /home/spark/.ivy2 /tmp/spark-warehouse \
+    && chown -R 185:185 /home/spark /tmp/spark-warehouse /app
+ENV HOME=/home/spark
 
-CMD ["spark-submit", \
+USER 185
+
+CMD ["/opt/spark/bin/spark-submit", \
+     "--conf", "spark.jars.ivy=/home/spark/.ivy2", \
      "--packages", "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3", \
      "/app/src/streaming/aggregator.py"]

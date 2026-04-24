@@ -105,6 +105,7 @@ def generate(
                     "variant_id": variant_id,
                     "event_time": ts,
                     "value": 1.0,
+                    "pre_covariate": pre_covariate,
                 }
                 producer.produce(
                     conversions_topic,
