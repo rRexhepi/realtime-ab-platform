@@ -1,14 +1,14 @@
 """Synthetic traffic generator.
 
-Simulates a 50/50 checkout-button experiment with:
+Simulates a 50/50 checkout-button experiment:
   - Control conversion rate p_c = 0.12
   - Treatment conversion rate p_t = 0.135  (+1.5pp = +12.5% lift)
   - Pre-period covariate X ~ N(mu_user, 1) correlated 0.6 with Y
-  - A tunable injected SRM bug (default off)
+  - Optional SRM bias for testing the alarm path
 
-Calls /assign on the API for each new user (sticky buckets), then
-publishes one exposure event and — with probability p — one conversion
-event. This mirrors a real product's client SDK flow.
+For each user the generator calls /assign (sticky bucketing), then
+publishes an exposure event and, with probability p, a conversion
+event. Roughly the same shape as a real client SDK.
 """
 
 from __future__ import annotations
@@ -123,7 +123,7 @@ def generate(
                 print(f"[generator] sent {i}/{n_users}")
 
     producer.flush(10.0)
-    print(f"[generator] done — {n_users} users")
+    print(f"[generator] done ({n_users} users)")
 
 
 def main() -> None:

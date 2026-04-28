@@ -1,4 +1,4 @@
-"""CUPED — Controlled-experiment Using Pre-Experiment Data.
+"""CUPED (Controlled-experiment Using Pre-Experiment Data).
 
 Adjusts a post-experiment metric Y by regressing out a pre-experiment
 covariate X (typically the same metric measured in the pre-period):
@@ -7,12 +7,10 @@ covariate X (typically the same metric measured in the pre-period):
     theta = Cov(Y, X) / Var(X)
 
 Variance of Y_adj is (1 - rho^2) * Var(Y), where rho = corr(Y, X).
-So if the covariate correlates 0.6 with the outcome, variance drops 36%
-→ sample size needed for a given power drops by the same factor.
+A covariate correlated 0.6 with Y cuts variance by 36%, and the
+required sample size for the same power drops by the same factor.
 
-Reference: Deng, Xu, Kohavi, Walker (2013),
-"Improving the Sensitivity of Online Controlled Experiments by
-Utilizing Pre-Experiment Data."
+See Deng, Xu, Kohavi, Walker (2013).
 """
 
 from __future__ import annotations
@@ -44,11 +42,9 @@ def cuped_adjust(y: np.ndarray, x: np.ndarray, theta: float | None = None) -> np
 
 @dataclass
 class CupedAdjuster:
-    """Stateful CUPED adjuster.
-
-    Fit θ on pooled pre-experiment data, then adjust any downstream Y
-    using the same θ. Critical: θ must be learned on pre-period data
-    *independent* of the experiment to avoid inflating false positives.
+    """Fit theta on pooled pre-experiment data, then adjust downstream Y
+    using the same theta. Theta must come from data independent of the
+    experiment, otherwise it can inflate the false-positive rate.
     """
 
     theta: float = 0.0

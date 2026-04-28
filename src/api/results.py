@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 
 from psycopg_pool import ConnectionPool
 
 from src.schema import ExperimentResult, VariantSummary
-from src.stats import msprt_log_likelihood_ratio, msprt_reject, srm_alarm, srm_pvalue
-from src.stats.msprt import msprt_p_value
+from src.stats import (
+    msprt_confidence_interval,
+    msprt_log_likelihood_ratio,
+    msprt_p_value,
+    msprt_reject,
+    srm_alarm,
+    srm_pvalue,
+)
 
 
 def _fetch_experiment_config(pool: ConnectionPool, experiment_id: str):
@@ -114,7 +121,8 @@ def compute_result(pool: ConnectionPool, experiment_id: str) -> ExperimentResult
     delta_hat = means[treatment] - means[control]
     n_c = next((s.exposures for s in summaries if s.variant_id == control), 0)
     n_t = next((s.exposures for s in summaries if s.variant_id == treatment), 0)
-    # Pooled variance for the mSPRT; falls back to Bernoulli-ish floor.
+    # Pooled variance for the mSPRT, with a small floor so the test is defined
+    # before either arm has accumulated enough exposures to estimate variance.
     pooled_var = (variances[control] + variances[treatment]) / 2.0
     sigma2 = max(pooled_var, 1e-6)
 
@@ -122,10 +130,14 @@ def compute_result(pool: ConnectionPool, experiment_id: str) -> ExperimentResult
         log_lr = msprt_log_likelihood_ratio(delta_hat, n_c, n_t, sigma2, tau2)
         p_val = msprt_p_value(delta_hat, n_c, n_t, sigma2, tau2)
         reject = msprt_reject(delta_hat, n_c, n_t, sigma2, tau2, alpha=alpha)
+        lo, hi = msprt_confidence_interval(delta_hat, n_c, n_t, sigma2, tau2, alpha=alpha)
+        ci_lower = float(lo) if math.isfinite(lo) else None
+        ci_upper = float(hi) if math.isfinite(hi) else None
     else:
         log_lr = 0.0
         p_val = 1.0
         reject = False
+        ci_lower, ci_upper = None, None
 
     srm_p = srm_pvalue(exposures_per_variant, traffic_split) if sum(exposures_per_variant) > 0 else 1.0
     srm_flag = srm_alarm(exposures_per_variant, traffic_split) if sum(exposures_per_variant) > 0 else False
@@ -136,6 +148,8 @@ def compute_result(pool: ConnectionPool, experiment_id: str) -> ExperimentResult
         delta_hat=float(delta_hat),
         msprt_log_lr=float(log_lr),
         msprt_p_value=float(p_val),
+        delta_ci_lower=ci_lower,
+        delta_ci_upper=ci_upper,
         reject_h0=bool(reject),
         srm_p_value=float(srm_p),
         srm_alarm=bool(srm_flag),

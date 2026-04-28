@@ -4,31 +4,28 @@ Reads two Kafka topics (exposures + conversions), unions them, then
 emits cumulative aggregates per (experiment_id, variant_id) into
 Postgres via foreachBatch.
 
-## Why union instead of stream-stream join?
+We union rather than stream-stream join because the join only emits
+output once the watermark crosses each window's end time, so nothing
+shows up until traffic keeps arriving. Fine in production with a
+constant stream, but unusable for a demo where you fire 3k events and
+then wait. Union + a single streaming aggregate with outputMode("update")
+emits on every batch.
 
-Spark's stream-stream join only emits output once the watermark crosses
-each window's end time — which means "nothing shows up until traffic
-keeps arriving." That's fine in production with a constant stream, but
-terrible for a demo where you fire 3k events and then wait.
+The generator carries the same pre_covariate on both event types, so
+the CUPED cross-term sum(x*y) is well-defined:
 
-Using union + a single streaming aggregate with `outputMode("update")`
-emits on every batch. The generator includes the same `pre_covariate`
-in both event types, so the CUPED cross-term sum(x*y) is well-defined:
+    exposures   contribute (x, y=0), so x*y = 0, y^2 = 0
+    conversions contribute (x, y=1), so x*y = x, y^2 = 1
 
-    exposures contribute (x, y=0) — so x*y = 0, y^2 = 0
-    conversions contribute (x, y=1) — so x*y = x, y^2 = 1
+Summed across all rows per variant, this recovers the usual estimators.
 
-Summed across all rows per variant you recover the usual estimators.
+Each batch contains window-local partial sums. The foreachBatch sink
+reads the previous cumulative row per (experiment, variant), adds the
+delta, and upserts. Always one row per (experiment, variant, window_end).
 
-## Cumulative sums via foreachBatch
-
-Each batch contains *window-local* partial sums. foreachBatch reads the
-previous cumulative row per (experiment, variant), adds the delta, and
-upserts. Always one row per (experiment, variant, window_end).
-
-A checkpoint guards against replay — without it, any restart replays
-Kafka from earliest and double-counts. CHECKPOINT_DIR is writable by
-user 185 (see Dockerfile.spark).
+A checkpoint guards against replay. Without it, any restart re-reads
+Kafka from earliest and double-counts. CHECKPOINT_DIR must be writable
+by user 185 (see Dockerfile.spark).
 """
 
 from __future__ import annotations

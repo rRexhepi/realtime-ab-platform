@@ -21,8 +21,8 @@ jobs:
             httpx==0.27.2 prometheus-client==0.21.0
       - name: Lint
         run: ruff check src tests
-      - name: Test (stats engine, no infra)
-        run: pytest tests/test_cuped.py tests/test_msprt.py tests/test_srm.py -v
+      - name: Test (stats engine + API, no infra)
+        run: pytest tests/test_cuped.py tests/test_msprt.py tests/test_srm.py tests/test_power.py tests/test_api.py -v
 
   build-api:
     runs-on: ubuntu-latest

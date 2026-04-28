@@ -1,32 +1,17 @@
 # realtime-ab-platform
 
-A streaming A/B-testing platform you can run on a laptop. Events hit
-**Kafka (Redpanda)**, a **PySpark Structured Streaming** job turns them
-into per-variant aggregates in **Postgres**, and a **FastAPI** service
-exposes always-valid lift estimates with **CUPED** variance reduction,
-**mSPRT** sequential testing, and **SRM** alarms. Everything is scraped
-into **Prometheus** and visualized in **Grafana**.
+Streaming A/B-testing platform that runs on a laptop. Events flow
+through Kafka (Redpanda) into a PySpark Structured Streaming job that
+writes per-variant aggregates to Postgres. A FastAPI service serves
+CUPED-adjusted lift estimates with always-valid mSPRT p-values,
+confidence intervals, SRM alarms, and a sample-size calculator.
+Prometheus and Grafana provide observability.
 
-> **Status:** portfolio project. Runs end-to-end with `make up && make load`.
-> Tests verify the statistical guarantees — including a Monte-Carlo
-> check that continuous peeking under the null preserves α.
-
----
-
-## Why does this exist?
-
-Most A/B tools teach one of two lessons well but botch the other:
-
-- **"Just run t-tests at the end"** — easy to build, but discards half
-  the data's information (variance reduction) and leaks type-I error
-  the moment a PM peeks early.
-- **"Magic sequential engine"** — valid, but opaque. Nobody can
-  explain *why* it's safe to peek, or *how* the variance reduction works.
-
-This platform implements both layers from first principles so you can
-read the math in `src/stats/` and watch the tests pass. It is not a
-production system; it is a working reference implementation with the
-same three primitives that LinkedIn, Netflix, and Optimizely run on.
+The implementation prioritizes legibility over scale. CUPED, mSPRT
+(test plus always-valid CI), SRM, and power analysis are each a small
+file under `src/stats/` with property-based tests. The streaming and
+serving layers are real (Kafka + Spark + Postgres + FastAPI) but sized
+for a laptop. Reference implementation, not a production system.
 
 ## Architecture
 
@@ -68,7 +53,7 @@ flowchart LR
 
 ## Statistical guarantees
 
-### CUPED — variance reduction via a pre-experiment covariate
+### CUPED: variance reduction via a pre-experiment covariate
 
 Adjust `Y` (post-experiment metric) using `X` (pre-experiment covariate,
 typically the same metric measured pre-launch):
@@ -78,42 +63,62 @@ Y_adj = Y - θ · (X - mean(X))
 θ     = Cov(Y, X) / Var(X)
 ```
 
-Var(Y_adj) = (1 − ρ²) · Var(Y). If your covariate correlates 0.6 with
-the outcome, sample size drops 36% for the same power. Implemented in
-`src/stats/cuped.py` with a test that recovers the known slope from
-simulated data.
+Var(Y_adj) = (1 − ρ²) · Var(Y). A covariate correlated 0.6 with the
+outcome drops the required sample size by 36% for the same power.
 
-### mSPRT — always-valid sequential testing
+### mSPRT: always-valid sequential testing
 
 Given a Gaussian prior `delta ~ N(0, τ²)` under H1 and known/pooled
 variance σ², the mixture likelihood ratio has a closed form. Reject H0
 the moment `log(LR_n) > log(1/α)`. You can evaluate this at every
 incoming event without inflating type-I error.
 
-The test in `tests/test_msprt.py::test_peeking_preserves_alpha_under_h0`
-runs 200 Monte-Carlo simulations of H0 with per-event peeking and
-checks that the empirical false-positive rate stays ≤ 2α. Implemented
-in `src/stats/msprt.py`.
+`test_peeking_preserves_alpha_under_h0` runs 200 Monte-Carlo simulations
+of H0 with per-event peeking and checks that the empirical false-positive
+rate stays at or below 2α.
 
-### SRM — sample ratio mismatch alarm
+### Always-valid confidence intervals
 
-If you designed 50/50 but observe 52/48, something is broken (assignment
-bug, bot filter leak, redirect issue). Chi-square goodness-of-fit with a
-conservative α = 0.001 catches it early. Implemented in `src/stats/srm.py`.
+`/results` also returns `delta_ci_lower` / `delta_ci_upper`, the CI
+dual to the mSPRT. It contains the effect sizes `δ₀` for which the
+test of `H0: δ = δ₀` does not reject at level α. Closed form for the
+Gaussian-prior case:
+
+```
+half-width = sqrt( 2v(v+τ²)/τ² · [log(1/α) + ½·log((v+τ²)/v)] ),  v = σ²/n_eff
+```
+
+Coverage holds under continuous monitoring, so it is safe to stop as
+soon as the interval excludes zero. `test_ci_coverage_under_h0` runs
+the Monte-Carlo dual of the alpha-preservation check.
+
+### Power analysis: pre-experiment sample size
+
+`required_sample_size()` and `POST /power` compute the per-arm sample
+size needed to detect a given MDE at a given alpha and power. Two
+metric families: `bernoulli` (baseline rate sets variance) and
+`gaussian` (caller supplies variance). The `cuped_reduction` parameter
+shrinks the required N by the variance-reduction factor.
+
+### SRM: sample ratio mismatch alarm
+
+If you designed 50/50 but observe 52/48 at n=10k, the allocation is
+broken (assignment bug, bot filter leak, redirect issue). Chi-square
+goodness-of-fit with a conservative α = 0.001 catches it early.
 
 ## Project layout
 
 ```
 src/
-  stats/           # CUPED, mSPRT, SRM — pure numpy/scipy, fully unit-tested
+  stats/           # CUPED, mSPRT (test + always-valid CI), SRM, power
   schema/          # Pydantic request/response + event models
-  api/             # FastAPI: /assign, /results, /metrics
+  api/             # FastAPI: /assign, /results, /power, /metrics
   generator/       # synthetic traffic generator (confluent-kafka)
   streaming/       # PySpark Structured Streaming aggregator
 sql/init.sql       # Postgres schema + seed experiment
 grafana/           # Provisioned datasource + dashboard JSON
 prometheus/        # Scrape config
-tests/             # pytest — stats + API
+tests/             # pytest stats engine + API integration
 Dockerfile.api Dockerfile.spark Dockerfile.generator
 docker-compose.yaml Makefile
 ```
@@ -129,9 +134,9 @@ make dashboards   # prints Grafana / Prometheus / API URLs
 #    +1.5pp real lift injected for the treatment variant).
 make load
 
-# 3. Watch the math work in real time.
+# 3. View results.
 #    - Grafana dashboard: http://localhost:3000  (anon admin)
-#    - Raw results:
+#    - Raw JSON:
 make results
 ```
 
@@ -141,7 +146,7 @@ for `checkout_button_v1` and the `reject_h0` flag should flip to true.
 ### Reproducing an SRM alarm
 
 The generator has a `--srm-bias` flag that force-assigns a fraction of
-users to `control`, simulating a classic assignment bug. To see the
+users to `control`, simulating a broken assignment path. To see the
 alarm fire:
 
 ```bash
@@ -163,21 +168,15 @@ make test
 
 The stats tests require only `numpy`, `scipy`, and `pytest`.
 
-## What this project does *not* try to do
-
-- Multi-armed bandits / Thompson sampling
-- Multiple-testing correction across dozens of metrics
-- User identity resolution across devices
-- Compliance (GDPR, DSA) or privacy-preserving aggregation
-
-Those are all real production problems but they're orthogonal to the
-core "can I detect a real lift in streaming data without lying to
-myself" loop, which is what this codebase is about.
-
 ## References
 
 - Deng, Xu, Kohavi, Walker (2013), **CUPED**.
 - Johari, Pekelis, Walsh (2015), **Always Valid Inference: Bringing
   Sequential Analysis to A/B Testing**.
+- Howard, Ramdas, McAuliffe, Sekhon (2021), **Time-uniform,
+  nonparametric, nonasymptotic confidence sequences**. Theoretical
+  foundation for the always-valid CI dual to the mSPRT.
 - Fabijan, Gupchup, Gustafson, Vermeer et al. (2019), **Diagnosing
   Sample Ratio Mismatch in Online Controlled Experiments**.
+- Kohavi, Tang, Xu (2020), **Trustworthy Online Controlled
+  Experiments**. Power analysis chapter behind `src/stats/power.py`.

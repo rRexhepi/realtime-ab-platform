@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS variant_stats (
 CREATE INDEX IF NOT EXISTS variant_stats_latest_idx
     ON variant_stats (experiment_id, variant_id, window_end DESC);
 
--- Assignment log — populated by /assign. Kept small / sampled.
+-- Assignment log, populated by /assign. Kept small / sampled.
 CREATE TABLE IF NOT EXISTS assignments (
     experiment_id   TEXT NOT NULL,
     user_id         TEXT NOT NULL,
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS assignments (
 INSERT INTO experiments (experiment_id, description, variants, traffic_split, metric_name, alpha, tau)
 VALUES (
     'checkout_button_v1',
-    'Green vs. blue checkout button — does the green variant lift conversion?',
+    'Green vs. blue checkout button. Does the green variant lift conversion?',
     ARRAY['control', 'treatment'],
     ARRAY[0.5, 0.5],
     'conversion',

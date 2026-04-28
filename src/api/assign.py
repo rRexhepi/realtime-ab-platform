@@ -8,11 +8,10 @@ from psycopg_pool import ConnectionPool
 def _deterministic_bucket(experiment_id: str, user_id: str) -> float:
     """Stable uniform bucket in [0, 1) from hashing experiment + user.
 
-    Same user always lands in the same variant (sticky assignment),
-    which is critical for any longitudinal metric.
+    The same user always lands in the same variant, so longitudinal
+    metrics aren't biased by re-assignment.
     """
     h = hashlib.sha256(f"{experiment_id}::{user_id}".encode()).digest()
-    # First 8 bytes as unsigned int → float in [0, 1).
     n = int.from_bytes(h[:8], "big")
     return n / 2**64
 

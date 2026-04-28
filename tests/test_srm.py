@@ -8,7 +8,7 @@ def test_balanced_split_no_alarm():
 
 
 def test_small_skew_no_alarm():
-    # 1% skew at small n — chi-square easily explains this by chance.
+    # 1% skew at small n. Chi-square easily explains this by chance.
     assert not srm_alarm([2_050, 1_950], [0.5, 0.5], alpha=0.001)
 
 
@@ -18,7 +18,7 @@ def test_large_skew_triggers_alarm():
 
 
 def test_three_variants():
-    # Expected 40/40/20 but observed 45/40/15 at n=10k — real skew.
+    # Expected 40/40/20 but observed 45/40/15 at n=10k. Real skew.
     assert srm_alarm([4_500, 4_000, 1_500], [0.4, 0.4, 0.2], alpha=0.001)
 
 

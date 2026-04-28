@@ -1,13 +1,11 @@
 """Sample Ratio Mismatch (SRM) detection.
 
-If you planned a 50/50 split but observe 52/48 at n=10_000, something
-is broken — assignment bug, redirect leak, bot filter — and the
-experiment's results are untrustworthy. Fire an alarm early and loudly.
-
-Chi-squared goodness-of-fit against the expected allocation. We alarm
-at a conservative alpha (default 0.001) because SRM is a *bug signal*,
-not a scientific inference — the cost of missing it (corrupted results)
-dwarfs the cost of a false alarm (a quick sanity check).
+If a 50/50 design produces 52/48 at n=10_000, the allocation is broken
+(assignment bug, redirect leak, bot filter) and downstream inference is
+untrustworthy. Chi-squared goodness-of-fit against the expected split
+catches it. The alarm threshold is conservative (default alpha=0.001)
+because the cost of missing a real bug is much worse than the cost of
+a false alarm.
 """
 
 from __future__ import annotations
@@ -39,5 +37,5 @@ def srm_alarm(
     expected_split: Sequence[float],
     alpha: float = 0.001,
 ) -> bool:
-    """True if we should alarm — p-value below the (conservative) threshold."""
+    """True if we should alarm. P-value below the (conservative) threshold."""
     return srm_pvalue(observed, expected_split) < alpha

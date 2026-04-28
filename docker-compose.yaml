@@ -79,8 +79,8 @@ services:
       POSTGRES_USER: ab
       POSTGRES_PASSWORD: ab
       CHECKPOINT_DIR: /tmp/spark-checkpoints
-    # Checkpoint state lives inside the container — if you stop/recreate
-    # spark you'll replay from Kafka earliest. Fine for a demo.
+    # Checkpoint state lives inside the container, so a stop/recreate of
+    # spark replays Kafka from earliest. Acceptable for the demo.
 
   generator:
     build:
